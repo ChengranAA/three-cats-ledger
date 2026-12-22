@@ -1,9 +1,12 @@
 // 新版本先在后台下载好，等用户点“更新”才换上；没点就一直用旧版，断网也能开。
-// 换图、加图或改代码后把 V 加一，把 index.html 里的 ?v= 改成一样，再把 NEWS 写成这次改了什么。
-const V = 26;
-const NEWS = '以后有新版本会先问你，点了才更新，更新前可以先备份。';
-const NAME = v => `cat-ledger-v${v}`, CACHE = NAME(V);
-const ART = 'add plane gym baby tool music camera cut bed bulb ticket bell bg bicycle books bubble-tea bus cake card cash cat-ink cat-orange cat-tabby clothes cloud clover coffee coins coral crown daisy face-black-cry face-black-laugh face-black-wink face-orange-happy face-orange-sleep face-orange-stars face-orange-surprise face-tabby-blush face-tabby-cool face-tabby-love fish-blue fish-gold fishbone gift heart housing key ledger letter meal medal medical money-bag movie next paw-coral pet-food phone pie-chart piggy-bank previous receipt savings search shopping sparkles star statistics strawberry sun tag taxi train tree trophy wallet yarn'.split(' ').map(n => `art/${n}.webp?v=${V}`);
+// 换图、加图或改代码后改 VERSION（加功能改中间的数，小修小补改最后的数，只能变大），把 index.html 里的 ?v= 改成一样，再把 NEWS 写成这次改了什么。
+const VERSION = '0.27.0';
+const NEWS = '版本号换成了 v0.27.0 这样的格式。';
+// 比较大小用数字：0.27.0 → 27000。1000 以下是以前的“第几版”
+const V = VERSION.split('.').reduce((n, x) => n * 1000 + +x, 0);
+const TEXT = n => n < 1000 ? `${n}` : [n / 1e6, n / 1e3 % 1e3, n % 1e3].map(Math.floor).join('.');
+const NAME = n => `cat-ledger-v${TEXT(n)}`, CACHE = NAME(V);
+const ART = 'add plane gym baby tool music camera cut bed bulb ticket bell bg bicycle books bubble-tea bus cake card cash cat-ink cat-orange cat-tabby clothes cloud clover coffee coins coral crown daisy face-black-cry face-black-laugh face-black-wink face-orange-happy face-orange-sleep face-orange-stars face-orange-surprise face-tabby-blush face-tabby-cool face-tabby-love fish-blue fish-gold fishbone gift heart housing key ledger letter meal medal medical money-bag movie next paw-coral pet-food phone pie-chart piggy-bank previous receipt savings search shopping sparkles star statistics strawberry sun tag taxi train tree trophy wallet yarn'.split(' ').map(n => `art/${n}.webp?v=${VERSION}`);
 const SHELL = ['./', 'backup.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-180.png', ...ART];
 
 // 正在用哪一版，记在单独的缓存里
@@ -25,8 +28,10 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => { e.waitUntil(tidy().then(() => self.clients.claim())); });
 self.addEventListener('message', e => {
   e.waitUntil((async () => {
-    if (e.data === 'update') { await pin(V); await tidy(); }
-    e.ports[0]?.postMessage({v: V, use: await using(), news: NEWS});
+    const old = typeof e.data === 'string', ask = old ? e.data : e.data?.ask; // 第 26 版的页面发的是字符串，只认“第几版”
+    if (ask === 'update') { await pin(V); await tidy(); }
+    const u = await using();
+    e.ports[0]?.postMessage(old ? {v: 27, use: u === V ? 27 : u, news: NEWS} : {v: V, use: u, to: 'v' + VERSION, now: 'v' + TEXT(u), news: NEWS});
   })());
 });
 self.addEventListener('fetch', e => {

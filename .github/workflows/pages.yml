@@ -21,10 +21,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: 检查版本号一致
         run: |
-          v=$(sed -n 's/^const V = \([0-9]*\);.*/\1/p' public/sw.js)
+          v=$(sed -n "s/^const VERSION = '\([0-9.]*\)';.*/\1/p" public/sw.js)
           test -n "$v"
-          if grep -o '?v=[0-9]*' public/index.html | grep -vxF "?v=$v"; then
-            echo "index.html 里的 ?v= 和 sw.js 的 V=$v 不一致"; exit 1
+          if grep -o '?v=[0-9.]*' public/index.html | grep -vxF "?v=$v"; then
+            echo "index.html 里的 ?v= 和 sw.js 的 VERSION=$v 不一致"; exit 1
           fi
       - name: 附上许可证
         run: cp LICENSE LICENSE-ART.txt public/
