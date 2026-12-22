@@ -1,0 +1,36 @@
+# 推送到 main 后，把 public/ 发布到 GitHub Pages
+name: 发布到 GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 检查版本号一致
+        run: |
+          v=$(sed -n 's/^const V = \([0-9]*\);.*/\1/p' public/sw.js)
+          test -n "$v"
+          if grep -o '?v=[0-9]*' public/index.html | grep -vxF "?v=$v"; then
+            echo "index.html 里的 ?v= 和 sw.js 的 V=$v 不一致"; exit 1
+          fi
+      - name: 附上许可证
+        run: cp LICENSE LICENSE-ART.txt public/
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@v5
