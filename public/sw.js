@@ -1,7 +1,7 @@
 // 新版本先在后台下载好，等用户点“更新”才换上；没点就一直用旧版，断网也能开。
 // 换图、加图或改代码后改 VERSION（加功能改中间的数，小修小补改最后的数，只能变大），把 index.html 里的 ?v= 改成一样，再把 NEWS 写成这次改了什么。
-const VERSION = '0.27.0';
-const NEWS = '版本号换成了 v0.27.0 这样的格式。';
+const VERSION = '0.27.1';
+const NEWS = '这一版用来试一下更新提示，功能没有变化。';
 // 比较大小用数字：0.27.0 → 27000。1000 以下是以前的“第几版”
 const V = VERSION.split('.').reduce((n, x) => n * 1000 + +x, 0);
 const TEXT = n => n < 1000 ? `${n}` : [n / 1e6, n / 1e3 % 1e3, n % 1e3].map(Math.floor).join('.');
