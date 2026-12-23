@@ -4,7 +4,8 @@ const CloudBackup = (() => {
   const KEY = 'cat-ledger-cloud', API = 'https://api.github.com', REPO = 'cat-ledger-backup', DIR = 'ledger';
   const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // 去掉了容易看错的 I L O U
   const enc = new TextEncoder(), dec = new TextDecoder(), AAD = enc.encode('three-cats-ledger/v1');
-  let cfg = null, pend = null, hooks, busy = null, again = false, timer, problem = '', key, keyFor = '';
+  let cfg = null, pend = null, hooks, busy = null, again = false, timer, problem = '';
+  const keys = new Map();
 
   const load = () => { try { cfg = JSON.parse(localStorage.getItem(KEY)); } catch { cfg = null; } };
   const save = () => cfg ? localStorage.setItem(KEY, JSON.stringify(cfg)) : localStorage.removeItem(KEY);
@@ -15,10 +16,10 @@ const CloudBackup = (() => {
   const tidy = s => String(s).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
   const pretty = s => s.match(/.{4}/g).join('-');
   async function secret(code) {
-    if (keyFor === code) return key;
+    if (keys.has(code)) return keys.get(code);
     const base = await crypto.subtle.importKey('raw', enc.encode(code), 'HKDF', false, ['deriveKey']);
-    key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: AAD, info: enc.encode('data') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    keyFor = code;
+    const key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: AAD, info: enc.encode('data') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    keys.set(code, key);
     return key;
   }
   const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
@@ -54,24 +55,29 @@ const CloudBackup = (() => {
     if (r.status === 403) throw fail(r.headers.get('X-RateLimit-Remaining') === '0' || r.headers.get('Retry-After') ? 'server' : 'perm');
     return r;
   }
+  /* 备份放在哪里。共享账本用同一套读写，只是换个地方，见 share.js */
+  const HOME = { repo: REPO, dir: DIR, list: DIR + '/', note: '备份 ', file: n => isFile(n) };
   const isFile = n => /^(settings|\d{4}-\d\d)\.enc$/.test(n);
   /* 两种存储都提供同样的几个动作：
      check 检查钥匙并列出文件；get 下载；put 上传，返回新版本号，云端版本和 old 对不上时返回 null；ver 查云端现在的版本号 */
-  function github({ token, repo }) {
-    const url = name => `/repos/${repo}/contents/${DIR}/${name}.enc`;
+  function github({ token, repo }, at) {
+    const url = name => `/repos/${repo}/contents/${at.dir}/${name}.enc`;
+    const list = async () => {
+      const d = await gh(token, 'GET', `/repos/${repo}/contents/${at.dir}`);
+      if (!d.ok && d.status !== 404) throw fail('server');
+      return d.ok ? (await d.json()).filter(f => at.file(f.name)).map(f => ({ name: f.name.slice(0, -4), sha: f.sha })) : [];
+    };
     return {
+      list,
       async check() {
         if (!/^[\w-]{20,300}$/.test(token)) throw fail('token');
         const me = await gh(token, 'GET', '/user');
         if (!me.ok) throw fail('token');
-        repo = (await me.json()).login + '/' + REPO;
+        repo = (await me.json()).login + '/' + at.repo;
         const r = await gh(token, 'GET', '/repos/' + repo);
         if (!r.ok) throw fail('repo');
         if (!(await r.json()).private) throw fail('public');
-        const d = await gh(token, 'GET', `/repos/${repo}/contents/${DIR}`);
-        if (!d.ok && d.status !== 404) throw fail('server');
-        const files = d.ok ? (await d.json()).filter(f => isFile(f.name)).map(f => ({ name: f.name.slice(0, -4), sha: f.sha })) : [];
-        return { repo, files };
+        return { repo, files: await list() };
       },
       async start() {},
       async get(name) {
@@ -80,7 +86,7 @@ const CloudBackup = (() => {
         return r.arrayBuffer();
       },
       async put(name, bytes, old) {
-        const r = await gh(token, 'PUT', url(name), { message: '备份 ' + name, content: base64(bytes), ...(old ? { sha: old } : {}) });
+        const r = await gh(token, 'PUT', url(name), { message: at.note + name, content: base64(bytes), ...(old ? { sha: old } : {}) });
         if (r.ok) return (await r.json()).content.sha;
         if (r.status === 404) throw fail('repo');
         if (r.status !== 409 && r.status !== 422) throw fail('server');
@@ -108,7 +114,7 @@ const CloudBackup = (() => {
   }
   /* 从“访问域名”里认出存储桶和地域 */
   const bucketOf = host => { const m = /^(?:https?:\/\/)?([a-z0-9][a-z0-9-]*-(\d{5,}))\.cos\.([a-z0-9-]+)\.myqcloud\.com\/?$/.exec(String(host).trim().toLowerCase()); return m && { host: `${m[1]}.cos.${m[3]}.myqcloud.com`, bucket: m[1], appid: m[2], region: m[3] }; };
-  function cos(cred) {
+  function cos(cred, at) {
     const host = cred.host, base = 'https://' + host, tag = t => String(t || '').replace(/"/g, '').toLowerCase();
     let seen = {};
     async function call(method, path, query = {}, body) { // 列文件是每次备份的第一步，只在这一步判断跨域设置
@@ -132,12 +138,14 @@ const CloudBackup = (() => {
       throw fail('server');
     }
     async function list() {
-      const x = new DOMParser().parseFromString(await (await call('GET', '/', { prefix: DIR + '/' })).text(), 'text/xml');
+      const x = new DOMParser().parseFromString(await (await call('GET', '/', { prefix: at.list })).text(), 'text/xml');
       if (x.documentElement.localName !== 'ListBucketResult') throw fail('server');
       const now = {};
       for (const e of x.getElementsByTagName('Contents')) {
-        const k = e.getElementsByTagName('Key')[0].textContent.slice(DIR.length + 1);
-        if (isFile(k)) now[k.slice(0, -4)] = tag(e.getElementsByTagName('ETag')[0].textContent);
+        const k = e.getElementsByTagName('Key')[0].textContent;
+        if (!k.startsWith(at.dir + '/')) continue;
+        const n = k.slice(at.dir.length + 1);
+        if (at.file(n)) now[n.slice(0, -4)] = tag(e.getElementsByTagName('ETag')[0].textContent);
       }
       seen = now;
     }
@@ -148,27 +156,29 @@ const CloudBackup = (() => {
         await list();
         // 不带钥匙也能读，说明存储桶是公开的。私有桶会回 403，或者干脆读不到回应
         let open = false;
-        try { open = (await fetch(`${base}/${DIR}/settings.enc`, { cache: 'no-store', signal: AbortSignal.timeout(10000) })).status !== 403; } catch {}
+        try { open = (await fetch(`${base}/${at.dir}/settings.enc`, { cache: 'no-store', signal: AbortSignal.timeout(10000) })).status !== 403; } catch {}
         if (open) throw fail('public');
         return { repo: host, files: Object.entries(seen).map(([name, sha]) => ({ name, sha })) };
       },
       start: list,
-      get: async name => (await call('GET', `/${DIR}/${name}.enc`)).arrayBuffer(),
+      list: async () => { await list(); return Object.entries(seen).map(([name, sha]) => ({ name, sha })); },
+      get: async name => (await call('GET', `/${at.dir}/${name}.enc`)).arrayBuffer(),
       async put(name, bytes, old) {
         if ((seen[name] || '') !== (old || '')) return null; // COS 不会替我们核对版本，上传前自己比
-        const r = await call('PUT', `/${DIR}/${name}.enc`, {}, bytes);
+        const r = await call('PUT', `/${at.dir}/${name}.enc`, {}, bytes);
         return seen[name] = tag(r.headers.get('ETag')) || '?';
       },
       ver: async name => seen[name] || '',
     };
   }
   /* 钥匙是一串字就是 GitHub；是 {host,id,key} 就是腾讯云 */
-  const storeOf = (cred, repo) => typeof cred === 'string' ? github({ token: cred, repo }) : cos(cred);
+  const storeOf = (cred, repo, at = HOME) => typeof cred === 'string' ? github({ token: cred, repo }, at) : cos(cred, at);
   const clean = cred => typeof cred === 'string' ? cred.trim() : { host: bucketOf(cred.host)?.host || '', id: cred.id.trim(), key: cred.key.trim() };
 
   /* ---------- 上传有变化的部分 ---------- */
+  const some = o => o && Object.keys(o).length ? o : undefined; // 没有共享账本时不写这一项，以前的备份才不会显得有变化
   function parts(book) {
-    const out = { settings: { budget: book.budget, cur: book.cur, kinds: book.kinds, rates: book.rates, books: book.books, auto: book.auto || {}, bm: book.bm || {} } };
+    const out = { settings: { budget: book.budget, cur: book.cur, kinds: book.kinds, rates: book.rates, books: book.books, auto: book.auto || {}, bm: book.bm || {}, share: some(book.share) } };
     for (const id of Object.keys(book.t).sort()) {
       const t = book.t[id];
       if (/^\d{4}-\d\d-\d\d$/.test(t?.d)) (out[t.d.slice(0, 7)] ??= { t: {} }).t[id] = t;
@@ -215,7 +225,7 @@ const CloudBackup = (() => {
   }
   /* ---------- 云端和手机对不上：先读出云端的账，等用户选 ---------- */
   const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
-  const setting = b => ({ budget: b.budget || 0, cur: b.cur || 'CNY', kinds: b.kinds || {}, rates: b.rates || {}, books: b.books || {}, auto: b.auto || {}, bm: b.bm || {} });
+  const setting = b => ({ budget: b.budget || 0, cur: b.cur || 'CNY', kinds: b.kinds || {}, rates: b.rates || {}, books: b.books || {}, auto: b.auto || {}, bm: b.bm || {}, share: some(b.share) });
   const blank = b => !Object.keys(b.t).length && same(setting(b), setting({}));
   async function read(st, files, code) {
     const t = {}; let settings = {};
@@ -273,6 +283,8 @@ const CloudBackup = (() => {
     soon() { this.touch(MANY); },
     setPace(p) { if (!cfg) return; cfg.pace = p; save(); hooks.state(); tick(); },
     bucketOf, sign,
+    /* 是不是备份正在用的那把钥匙。共享要另做一把，不能把它发出去 */
+    owns(cred) { try { const k = c => typeof c === 'object' ? c.id + c.key : c; return !!cfg && k(cfg.token) === k(clean(cred)); } catch { return false; } },
     /* 返回 'code' 表示云端已有备份，要先用恢复码取回，避免空账本盖掉它；'moved' 表示换了地方存，恢复码不变 */
     async connect(cred, codeText) {
       cred = clean(cred);
@@ -317,5 +329,6 @@ const CloudBackup = (() => {
     },
     stop() { cfg = null; pend = null; problem = ''; clearTimeout(timer); save(); hooks.state(); },
     now,
+    kit: { storeOf, clean, seal, unseal, random, hash, canon, fail },
   };
 })();
