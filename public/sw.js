@@ -1,12 +1,12 @@
 // 新版本先在后台下载好，等用户点“更新”才换上；没点就一直用旧版，断网也能开。
 // 换图、加图或改代码后改 VERSION（加功能改中间的数，小修小补改最后的数，只能变大），把 index.html 里的 ?v= 改成一样，再把 NEWS 写成这次改了什么。
-const VERSION = '0.29.1';
-const NEWS = '没有网时录音会先提醒；录完才断网，录音也会留着，可以再试一次。上一版新增：AI 记账可以说一句或录音。';
+const VERSION = '0.30.0';
+const NEWS = '新增深色模式：月夜草地，三只猫会打哈欠、揉眼睛、蜷起来睡觉。默认跟随系统，也可以在最下面的“外观”里固定。';
 // 比较大小用数字：0.27.0 → 27000。1000 以下是以前的“第几版”
 const V = VERSION.split('.').reduce((n, x) => n * 1000 + +x, 0);
 const TEXT = n => n < 1000 ? `${n}` : [n / 1e6, n / 1e3 % 1e3, n % 1e3].map(Math.floor).join('.');
 const NAME = n => `cat-ledger-v${TEXT(n)}`, CACHE = NAME(V);
-const ART = 'add plane gym baby tool music camera cut bed bulb ticket bell bg bicycle books bubble-tea bus cake card cash cat-ink cat-orange cat-tabby clothes cloud clover coffee coins coral crown daisy face-black-cry face-black-laugh face-black-wink face-orange-happy face-orange-sleep face-orange-stars face-orange-surprise face-tabby-blush face-tabby-cool face-tabby-love fish-blue fish-gold fishbone gift heart housing key ledger letter meal medal medical money-bag movie next paw-coral pet-food phone pie-chart piggy-bank previous receipt savings search shopping sparkles star statistics strawberry sun tag taxi train tree trophy wallet yarn'.split(' ').map(n => `art/${n}.webp?v=${VERSION}`);
+const ART = 'bg-night cat-ink-night cat-orange-night cat-tabby-night cloud-night tree-night add plane gym baby tool music camera cut bed bulb ticket bell bg bicycle books bubble-tea bus cake card cash cat-ink cat-orange cat-tabby clothes cloud clover coffee coins coral crown daisy face-black-cry face-black-laugh face-black-wink face-orange-happy face-orange-sleep face-orange-stars face-orange-surprise face-tabby-blush face-tabby-cool face-tabby-love fish-blue fish-gold fishbone gift heart housing key ledger letter meal medal medical money-bag movie next paw-coral pet-food phone pie-chart piggy-bank previous receipt savings search shopping sparkles star statistics strawberry sun tag taxi train tree trophy wallet yarn'.split(' ').map(n => `art/${n}.webp?v=${VERSION}`);
 const SHELL = ['./', 'backup.js', 'ai.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-180.png', ...ART];
 
 // 正在用哪一版，记在单独的缓存里
