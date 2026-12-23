@@ -1,5 +1,5 @@
 // 自动云端备份：账单先存本机，加密后再上传到你自己的 GitHub 私有仓库，或腾讯云 COS 存储桶。
-// 按月份分文件，只上传有变化的月份。GitHub 会留下所有历史版本；腾讯云要打开“版本控制”才会留。
+// 按月份分文件，只上传有变化的月份。GitHub 默认每天一次，腾讯云默认每笔都传，都可以改。GitHub 会留下所有历史版本；腾讯云要打开“版本控制”才会留。
 const CloudBackup = (() => {
   const KEY = 'cat-ledger-cloud', API = 'https://api.github.com', REPO = 'cat-ledger-backup', DIR = 'ledger';
   const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // 去掉了容易看错的 I L O U
@@ -208,9 +208,10 @@ const CloudBackup = (() => {
   }
   async function round(c) {
     const st = storeOf(c.token, c.repo);
-    let list = await todo(c);
+    let n = c.n || 0, list = await todo(c);
     if (list.length) await st.start();
-    for (; list.length; list = await todo(c)) for (const p of list) { if (cfg !== c) return; await upload(c, st, p); }
+    for (; list.length; n = c.n || 0, list = await todo(c)) for (const p of list) { if (cfg !== c) return; await upload(c, st, p); }
+    return n; // 传到第几处改动为止；最后一次核对时又记的不算在内
   }
   /* ---------- 云端和手机对不上：先读出云端的账，等用户选 ---------- */
   const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
@@ -229,18 +230,27 @@ const CloudBackup = (() => {
     return { unreadable: !pend.t, phone: { n: ka.length, last: last(a) }, cloud: { n: kb.length, last: last(b) }, onlyPhone: ka.filter(k => !b[k]).length, onlyCloud: kb.filter(k => !a[k]).length, edited: ka.filter(k => b[k] && !same(a[k], b[k])).length };
   }
   function adopt({ cred, repo, code, files }) {
-    cfg = { repo, token: cred, code, dev: cfg?.dev || random(12), done: Object.fromEntries(files.map(f => [f.name, { h: '', sha: f.sha }])), wait: Date.now() };
+    cfg = { repo, token: cred, code, dev: cfg?.dev || random(12), ...(cfg?.pace && typeof cfg.token === typeof cred ? { pace: cfg.pace } : {}), done: Object.fromEntries(files.map(f => [f.name, { h: '', sha: f.sha }])), wait: Date.now() };
     pend = null; problem = ''; save();
     return now();
   }
+
+  /* ---------- 什么时候自动传 ---------- */
+  /* 每次上传在 GitHub 上都是一条提交，所以默认攒着：隔天第一次打开时把之前的一起传，或者攒够 MANY 处就传 */
+  const MANY = 20, dayOf = t => new Date(t).toDateString();
+  const paceOf = c => c.pace || (typeof c.token === 'object' ? 'each' : 'day');
+  const due = c => paceOf(c) === 'each' || (c.n || 0) >= MANY || !c.at || !!problem || dayOf(c.wait) !== dayOf(Date.now());
+  function tick() { if (cfg?.wait && due(cfg)) now(); }
 
   function now() {
     if (!cfg || problem === 'conflict') return Promise.resolve();
     clearTimeout(timer);
     if (busy) { again = true; return busy; }
     const c = cfg;
-    busy = round(c).then(() => { if (cfg === c) { problem = ''; c.at = Date.now(); c.wait = 0; save(); } },
-      e => { if (cfg === c) problem = e.code || 'server'; })
+    busy = round(c).then(n => {
+      if (cfg !== c) return;
+      problem = ''; c.at = Date.now(); c.n = Math.max(0, (c.n || 0) - n); c.wait = c.n ? Date.now() : 0; save();
+    }, e => { if (cfg === c) problem = e.code || 'server'; })
       .finally(() => { busy = null; hooks.state(); if (again) { again = false; now(); } });
     hooks.state();
     return busy;
@@ -250,15 +260,18 @@ const CloudBackup = (() => {
     pretty,
     init(h) {
       hooks = h; load();
-      addEventListener('online', now);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden || cfg?.wait) now(); });
+      addEventListener('online', tick);
+      document.addEventListener('visibilitychange', tick);
       addEventListener('storage', e => { if (e.key === KEY && !busy) { load(); hooks.state(); } });
-      setInterval(() => { if (cfg?.wait && !document.hidden) now(); }, 60000);
-      now();
+      setInterval(() => { if (!document.hidden) tick(); }, 60000);
+      tick();
     },
     get able() { return isSecureContext && !!crypto.subtle && 'CompressionStream' in window; },
-    get state() { return { on: !!cfg, kind: typeof cfg?.token === 'object' ? 'cos' : 'github', code: cfg?.code, repo: cfg?.repo, at: cfg?.at, wait: cfg?.wait || 0, busy: !!busy, problem }; },
-    touch() { if (!cfg) return; cfg.wait ||= Date.now(); save(); clearTimeout(timer); timer = setTimeout(now, 1500); hooks.state(); },
+    get state() { return { on: !!cfg, kind: typeof cfg?.token === 'object' ? 'cos' : 'github', code: cfg?.code, repo: cfg?.repo, at: cfg?.at, wait: cfg?.wait || 0, n: cfg?.n || 0, pace: cfg && paceOf(cfg), busy: !!busy, problem }; },
+    touch(n = 1) { if (!cfg) return; cfg.wait ||= Date.now(); cfg.n = (cfg.n || 0) + n; save(); clearTimeout(timer); timer = setTimeout(tick, 1500); hooks.state(); },
+    /* 清空账本这类大改动，不等到明天 */
+    soon() { this.touch(MANY); },
+    setPace(p) { if (!cfg) return; cfg.pace = p; save(); hooks.state(); tick(); },
     bucketOf, sign,
     /* 返回 'code' 表示云端已有备份，要先用恢复码取回，避免空账本盖掉它；'moved' 表示换了地方存，恢复码不变 */
     async connect(cred, codeText) {
