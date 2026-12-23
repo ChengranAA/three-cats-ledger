@@ -16,7 +16,7 @@
 const LOOK='cat-ledger-look',sysDark=matchMedia('(prefers-color-scheme:dark)');
 const lookOf=()=>{try{const v=localStorage.getItem(LOOK);return v=='dark'||v=='light'?v:''}catch{return ''}};
 let night=false;
-const setNight=()=>{const v=lookOf();night=v?v=='dark':sysDark.matches;document.documentElement.classList.toggle('night',night);document.getElementById('tc').content=night?'#020f2c':'#dbf0fd'};
+const setNight=()=>{const v=lookOf();night=v?'dark'==v:sysDark.matches;document.documentElement.classList.toggle('night',night);document.getElementById('tc').content=night?'#020f2c':'#dbf0fd'};
 setNight();
 for(const n of['bg','cat-ink','cat-orange','cat-tabby']){const l=document.createElement('link');l.rel='preload';l.as='image';l.href=`art/${n}${night?'-night':''}.webp?v=0.30.0`;document.head.append(l)}
 </script>
