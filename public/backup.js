@@ -1,5 +1,5 @@
-// 自动云端备份：账单先存本机，加密后再上传到你自己的 GitHub 私有仓库，或腾讯云 COS 存储桶。
-// 按月份分文件，只上传有变化的月份。GitHub 默认每天一次，腾讯云默认每笔都传，都可以改。GitHub 会留下所有历史版本；腾讯云要打开“版本控制”才会留。
+// 自动云端备份：账单先存本机，加密后再上传到你自己的 Gitee 或 GitHub 私有仓库，或腾讯云 COS 存储桶。
+// 按月份分文件，只上传有变化的月份。Gitee 和 GitHub 默认每天一次，腾讯云默认每笔都传，都可以改。Gitee 和 GitHub 会留下所有历史版本；腾讯云要打开“版本控制”才会留。
 const CloudBackup = (() => {
   const KEY = 'cat-ledger-cloud', API = 'https://api.github.com', REPO = 'cat-ledger-backup', DIR = 'ledger';
   const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // 去掉了容易看错的 I L O U
@@ -56,7 +56,7 @@ const CloudBackup = (() => {
     return r;
   }
   /* 备份放在哪里。共享账本用同一套读写，只是换个地方，见 share.js */
-  const HOME = { repo: REPO, dir: DIR, list: DIR + '/', note: '备份 ', file: n => isFile(n) };
+  const HOME = { repo: REPO, gitee: REPO, dir: DIR, list: DIR + '/', note: '备份 ', file: n => isFile(n) };
   const isFile = n => /^(settings|\d{4}-\d\d)\.enc$/.test(n);
   /* 两种存储都提供同样的几个动作：
      check 检查钥匙并列出文件；get 下载；put 上传，返回新版本号，云端版本和 old 对不上时返回 null；ver 查云端现在的版本号 */
@@ -98,6 +98,77 @@ const CloudBackup = (() => {
         if (!r.ok) throw fail('server');
         return (await r.json()).sha;
       },
+    };
+  }
+
+  /* ---------- Gitee ----------
+     和 GitHub 很像，不同的地方：仓库由我们建；新文件用 POST；没有的文件回空列表；钥匙管整个账号，所以共享时不能发给别人 */
+  const GE = 'gitee:', GEAPI = 'https://gitee.com/api/v5';
+  async function ge(token, method, path, body) {
+    let r;
+    try {
+      r = await fetch(GEAPI + path, {
+        method, cache: 'no-store', signal: AbortSignal.timeout(30000), body: body && JSON.stringify(body),
+        headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      });
+    } catch { throw fail('offline'); }
+    if (r.status === 401) throw fail('token');
+    if (r.status === 429 || r.status >= 500) throw fail('server');
+    if (r.status === 403) throw fail(r.headers.get('X-RateLimit-Remaining') === '0' ? 'server' : 'perm');
+    return r;
+  }
+  function gitee({ token, repo }, at) {
+    token = token.slice(GE.length);
+    const dir = () => `/repos/${repo}/contents/${at.dir}`, url = name => `${dir()}/${name}.enc`;
+    const look = async path => { // 没有仓库，或者进不去，都是 404
+      const r = await ge(token, 'GET', path);
+      if (r.status === 404) throw fail('repo');
+      if (!r.ok) throw fail('server');
+      return r.json();
+    };
+    const list = async () => { const d = await look(dir()); return Array.isArray(d) ? d.filter(f => at.file(f.name)).map(f => ({ name: f.name.slice(0, -4), sha: f.sha })) : []; };
+    const login = async () => {
+      if (!/^\w{20,100}$/.test(token)) throw fail('token');
+      const r = await ge(token, 'GET', '/user'), me = r.ok ? (await r.json()).login : '';
+      if (!me) throw fail('token');
+      return me;
+    };
+    const mate = name => `/repos/${repo}/collaborators/${encodeURIComponent(name)}`;
+    return {
+      list, login,
+      async check() {
+        repo = await login() + '/' + at.gitee;
+        let r = await ge(token, 'GET', '/repos/' + repo);
+        if (r.status === 404) {
+          r = await ge(token, 'POST', '/user/repos', { name: at.gitee, path: at.gitee, description: '三只猫记账本，内容已加密', private: true, auto_init: true, has_issues: false, has_wiki: false });
+          if (!r.ok) throw fail('make');
+          r = await ge(token, 'GET', '/repos/' + repo);
+        }
+        if (!r.ok) throw fail('server');
+        if ((await r.json()).private !== true) throw fail('public');
+        return { repo, files: await list() };
+      },
+      async start() {},
+      async get(name) {
+        const d = await look(url(name));
+        if (typeof d.content !== 'string') throw fail('server');
+        return Uint8Array.from(atob(d.content.replace(/\s/g, '')), c => c.charCodeAt());
+      },
+      async put(name, bytes, old) {
+        const r = await ge(token, old ? 'PUT' : 'POST', url(name), { message: at.note + name, content: base64(bytes), ...(old ? { sha: old } : {}) });
+        if (r.ok) return (await r.json()).content.sha;
+        if (r.status === 404) throw fail('repo');
+        return null; // 版本对不上时回 400，重新查一次再决定
+      },
+      ver: async name => (await look(url(name))).sha || '',
+      /* 共享仓库里的人。加人后对方可能还要在 Gitee 上接受，所以再查一次 */
+      mates: async () => (await look(`/repos/${repo}/collaborators?per_page=100`)).map(x => String(x.login)).filter(n => n.toLowerCase() !== repo.split('/')[0].toLowerCase()),
+      async invite(name) {
+        const r = await ge(token, 'PUT', mate(name), { permission: 'push' });
+        if (!r.ok) throw fail(r.status === 404 ? 'nouser' : 'invited');
+        return (await ge(token, 'GET', mate(name))).ok;
+      },
+      async remove(name) { const r = await ge(token, 'DELETE', mate(name)); if (!r.ok && r.status !== 404) throw fail('server'); },
     };
   }
 
@@ -171,9 +242,10 @@ const CloudBackup = (() => {
       ver: async name => seen[name] || '',
     };
   }
-  /* 钥匙是一串字就是 GitHub；是 {host,id,key} 就是腾讯云 */
-  const storeOf = (cred, repo, at = HOME) => typeof cred === 'string' ? github({ token: cred, repo }, at) : cos(cred, at);
-  const clean = cred => typeof cred === 'string' ? cred.trim() : { host: bucketOf(cred.host)?.host || '', id: cred.id.trim(), key: cred.key.trim() };
+  /* 钥匙是一串字就是 GitHub；前面带 gitee: 的是 Gitee；是 {host,id,key} 就是腾讯云 */
+  const kindOf = cred => typeof cred === 'object' ? 'cos' : String(cred).startsWith(GE) ? 'gitee' : 'github';
+  const storeOf = (cred, repo, at = HOME) => typeof cred === 'object' ? cos(cred, at) : (kindOf(cred) === 'gitee' ? gitee : github)({ token: cred, repo }, at);
+  const clean = cred => typeof cred === 'string' ? cred.replace(/\s+/g, '') : { host: bucketOf(cred.host)?.host || '', id: cred.id.trim(), key: cred.key.trim() };
 
   /* ---------- 上传有变化的部分 ---------- */
   const some = o => o && Object.keys(o).length ? o : undefined; // 没有共享账本时不写这一项，以前的备份才不会显得有变化
@@ -240,15 +312,15 @@ const CloudBackup = (() => {
     return { unreadable: !pend.t, phone: { n: ka.length, last: last(a) }, cloud: { n: kb.length, last: last(b) }, onlyPhone: ka.filter(k => !b[k]).length, onlyCloud: kb.filter(k => !a[k]).length, edited: ka.filter(k => b[k] && !same(a[k], b[k])).length };
   }
   function adopt({ cred, repo, code, files }) {
-    cfg = { repo, token: cred, code, dev: cfg?.dev || random(12), ...(cfg?.pace && typeof cfg.token === typeof cred ? { pace: cfg.pace } : {}), done: Object.fromEntries(files.map(f => [f.name, { h: '', sha: f.sha }])), wait: Date.now() };
+    cfg = { repo, token: cred, code, dev: cfg?.dev || random(12), ...(cfg?.pace && kindOf(cfg.token) === kindOf(cred) ? { pace: cfg.pace } : {}), done: Object.fromEntries(files.map(f => [f.name, { h: '', sha: f.sha }])), wait: Date.now() };
     pend = null; problem = ''; save();
     return now();
   }
 
   /* ---------- 什么时候自动传 ---------- */
-  /* 每次上传在 GitHub 上都是一条提交，所以默认攒着：隔天第一次打开时把之前的一起传，或者攒够 MANY 处就传 */
+  /* 每次上传在 Gitee 和 GitHub 上都是一条提交，所以默认攒着：隔天第一次打开时把之前的一起传，或者攒够 MANY 处就传 */
   const MANY = 20, dayOf = t => new Date(t).toDateString();
-  const paceOf = c => c.pace || (typeof c.token === 'object' ? 'each' : 'day');
+  const paceOf = c => c.pace || (kindOf(c.token) === 'cos' ? 'each' : 'day');
   const due = c => paceOf(c) === 'each' || (c.n || 0) >= MANY || !c.at || !!problem || dayOf(c.wait) !== dayOf(Date.now());
   function tick() { if (cfg?.wait && due(cfg)) now(); }
 
@@ -277,12 +349,14 @@ const CloudBackup = (() => {
       tick();
     },
     get able() { return isSecureContext && !!crypto.subtle && 'CompressionStream' in window; },
-    get state() { return { on: !!cfg, kind: typeof cfg?.token === 'object' ? 'cos' : 'github', code: cfg?.code, repo: cfg?.repo, at: cfg?.at, wait: cfg?.wait || 0, n: cfg?.n || 0, pace: cfg && paceOf(cfg), busy: !!busy, problem }; },
+    get state() { return { on: !!cfg, kind: cfg ? kindOf(cfg.token) : 'github', code: cfg?.code, repo: cfg?.repo, at: cfg?.at, wait: cfg?.wait || 0, n: cfg?.n || 0, pace: cfg && paceOf(cfg), busy: !!busy, problem }; },
     touch(n = 1) { if (!cfg) return; cfg.wait ||= Date.now(); cfg.n = (cfg.n || 0) + n; save(); clearTimeout(timer); timer = setTimeout(tick, 1500); hooks.state(); },
     /* 清空账本这类大改动，不等到明天 */
     soon() { this.touch(MANY); },
     setPace(p) { if (!cfg) return; cfg.pace = p; save(); hooks.state(); tick(); },
-    bucketOf, sign,
+    bucketOf, sign, kindOf,
+    /* 备份正在用的 Gitee 钥匙，共享时接着用，不用再做一把 */
+    get gitee() { return cfg && kindOf(cfg.token) === 'gitee' ? cfg.token : ''; },
     /* 是不是备份正在用的那把钥匙。共享要另做一把，不能把它发出去 */
     owns(cred) { try { const k = c => typeof c === 'object' ? c.id + c.key : c; return !!cfg && k(cfg.token) === k(clean(cred)); } catch { return false; } },
     /* 返回 'code' 表示云端已有备份，要先用恢复码取回，避免空账本盖掉它；'moved' 表示换了地方存，恢复码不变 */
