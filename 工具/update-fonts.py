@@ -4,8 +4,10 @@ import base64, pathlib, re, urllib.parse, urllib.request
 
 root = pathlib.Path(__file__).resolve().parent.parent / 'public'
 html = (root / 'index.html').read_text(encoding='utf-8')
+# 注释里的字不会显示，去掉；字太多时字体服务会不按这些字裁剪
+shown = re.sub(r'/\* .*?\*/|<!--.*?-->', '', re.sub(r'base64,[A-Za-z0-9+/=]+', '', html), flags=re.S)
 ascii_ = ''.join(map(chr, range(32, 127)))
-cjk = ''.join(sorted(set(re.findall(r'[\u00a5\u00b7\u2010-\u2027\u2212\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]', html))))
+cjk = ''.join(sorted(set(re.findall(r'[\u00a5\u00b7\u2010-\u2027\u2212\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]', shown))))
 UA = {'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36'}
 
 def get(url):

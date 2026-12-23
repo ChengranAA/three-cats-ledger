@@ -64,7 +64,7 @@ img{{width:96px;border-radius:22px}}h1{{font-size:28px;line-height:1.2;margin:12
 <li>打开“设置”，点顶部的“已下载描述文件”，再点“安装”。</li>
 <li>到“设置 → 通用 → 关于本机 → 证书信任设置”，打开 <b>Three Cats Ledger</b> 的开关。</li>
 <li>打开记账本，点分享按钮，再点“添加到主屏幕”。<br><a href="https://{host}:{HTTPS}/">打开记账本</a></li>
-<li><b>从主屏幕图标打开一次</b>，拉到底部，等出现“断网也能用”。看到后就装好了，Mac 上的安装工具可以关掉。</li></ol>
+<li><b>从主屏幕图标打开一次</b>，点右上角的橘猫齿轮，等出现“断网也能用”。看到后就装好了，Mac 上的安装工具可以关掉。</li></ol>
 <p>这张证书只对 {host} 有效，不能用来冒充别的网站。</p></main></html>'''.encode()
 
 
